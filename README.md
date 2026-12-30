@@ -125,4 +125,4 @@ Readings are typed in by hand for now; no physical sensors are connected. Haven 
 
 <br>
 
-<div align="center"><sub>Web app and document search by Krithik Ramesh. The project began as a mobile app with Rishabh Acharya, on the <code>sim</code> branch.</sub></div>
+<div align="center"><sub>Web app and document search by Krithik Ramesh. </sub></div>
