@@ -119,7 +119,7 @@ function HomeTab({ activeRoom, setActiveRoom }) {
     setMessages([{ role: 'assistant', content: 'Analyzing with Aira AI...' }]);
     try {
       const result = await analyzeAirQuality(activeRoom.name, timeOfDay, metrics.reduce((acc, m) => {
-        acc[m.name.toLowerCase().replace('.', '')] = { name: m.name, value: m.val, unit: m.unit, statusText: m.status, max: 100 };
+        acc[m.name.toLowerCase().replace('.', '')] = { name: m.name, value: m.val, unit: m.unit, statusText: m.status, level: m.cls };
         return acc;
       }, {}), weatherCtx);
       setMessages([{ role: 'assistant', content: result }]);
@@ -136,7 +136,7 @@ function HomeTab({ activeRoom, setActiveRoom }) {
     setAiLoading(true);
     try {
       const sensorContext = metrics.reduce((acc, m) => {
-        acc[m.name.toLowerCase().replace('.', '')] = { name: m.name, value: m.val, unit: m.unit, statusText: m.status, max: 100 };
+        acc[m.name.toLowerCase().replace('.', '')] = { name: m.name, value: m.val, unit: m.unit, statusText: m.status, level: m.cls };
         return acc;
       }, {});
       const result = await chatWithAira(newMsgs, activeRoom.name, timeOfDay, sensorContext, weatherCtx);

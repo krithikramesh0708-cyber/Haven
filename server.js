@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'crypto';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const { PDFParse } = require('pdf-parse');
@@ -15,6 +16,11 @@ app.use(express.json());
 
 let customVectorStore = [];
 let embeddingsInstance = null;
+
+const EMBED_MODEL = 'nomic-embed-text';
+const BATCH_SIZE = 32;
+const INDEX_FILE = path.resolve('./.cache/index.json');
+const CONTEXT_TOKENS = 8192; // enough for the prompt and sources; the model's default uses far more memory
 
 function cosineSimilarity(vecA, vecB) {
     let dotProduct = 0;
@@ -38,6 +44,39 @@ async function similaritySearch(query, k = 3) {
     }));
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, k).map(item => ({ pageContent: item.content }));
+}
+
+// Embeds in small batches and saves progress, so a restart reuses finished work
+// and one failed request can't lose the whole index.
+async function embedWithCache(texts) {
+    const keys = texts.map(t => createHash('sha1').update(EMBED_MODEL + t).digest('hex'));
+    let cache = {};
+    try {
+        cache = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf-8'));
+    } catch {
+        // No saved index yet, or it is unreadable: build a new one.
+    }
+    const save = () => {
+        fs.mkdirSync(path.dirname(INDEX_FILE), { recursive: true });
+        fs.writeFileSync(INDEX_FILE + '.tmp', JSON.stringify(cache));
+        fs.renameSync(INDEX_FILE + '.tmp', INDEX_FILE);
+    };
+
+    const missing = [...new Set(keys)].filter(k => !cache[k]);
+    const textByKey = new Map(keys.map((k, i) => [k, texts[i]]));
+    console.log(`${missing.length} chunks to index (${Object.keys(cache).length} already saved).`);
+
+    for (let i = 0; i < missing.length; i += BATCH_SIZE) {
+        const batch = missing.slice(i, i + BATCH_SIZE);
+        const vectors = await embeddingsInstance.embedDocuments(batch.map(k => textByKey.get(k)));
+        batch.forEach((k, j) => { cache[k] = vectors[j].map(v => Math.round(v * 1e6) / 1e6); });
+        if ((i / BATCH_SIZE) % 20 === 19) {
+            save();
+            console.log(`Indexed ${i + batch.length} of ${missing.length}`);
+        }
+    }
+    if (missing.length) save();
+    return keys.map(k => cache[k]);
 }
 
 async function initializeKnowledgeBase() {
@@ -81,17 +120,14 @@ async function initializeKnowledgeBase() {
         console.log(`Created ${splitDocs.length} chunks. Generating embeddings with nomic-embed-text...`);
 
         embeddingsInstance = new OllamaEmbeddings({
-            model: 'nomic-embed-text',
+            model: EMBED_MODEL,
             baseUrl: 'http://localhost:11434'
         });
 
-        const textsToEmbed = splitDocs.map(d => d.pageContent);
-        const generatedEmbeddings = await embeddingsInstance.embedDocuments(textsToEmbed);
+        const texts = splitDocs.map(d => d.pageContent);
+        const embeddings = await embedWithCache(texts);
 
-        customVectorStore = splitDocs.map((doc, idx) => ({
-            content: doc.pageContent,
-            embedding: generatedEmbeddings[idx]
-        }));
+        customVectorStore = texts.map((content, idx) => ({ content, embedding: embeddings[idx] }));
 
         console.log('Vector store initialized successfully!');
     } catch (error) {
@@ -114,6 +150,7 @@ app.post('/api/analyze', async (req, res) => {
 
         const llm = new Ollama({
             model: 'llama3.1',
+            numCtx: CONTEXT_TOKENS,
             baseUrl: 'http://localhost:11434'
         });
 
@@ -147,7 +184,8 @@ app.post('/api/chat', async (req, res) => {
         const payload = {
             model: 'llama3.1',
             messages: messages,
-            stream: false
+            stream: false,
+            options: { num_ctx: CONTEXT_TOKENS }
         };
 
         const response = await fetch('http://localhost:11434/api/chat', {
@@ -164,7 +202,7 @@ app.post('/api/chat', async (req, res) => {
     }
 });
 
-const PORT = 3001;
+const PORT = process.env.PORT || 3001;
 app.listen(PORT, async () => {
     console.log(`🚀 RAG Server running on port ${PORT}`);
     await initializeKnowledgeBase();
